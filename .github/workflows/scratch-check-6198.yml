@@ -1,0 +1,67 @@
+name: FilmCraft timestamp test on Windows
+on:
+  push:
+    branches: [scratch/check-6198]
+permissions:
+  contents: read
+jobs:
+  file-stamp:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/filmcraft
+          ref: e5fa9d4c52eeba6e3985fb995b313cf50fb64e87
+          persist-credentials: false
+      - name: Apply the proposed change
+        run: |
+          git apply <<'PATCH'
+          diff --git a/crates/project/src/tests.rs b/crates/project/src/tests.rs
+          index 607fef7a..d5cb31f8 100644
+          --- a/crates/project/src/tests.rs
+          +++ b/crates/project/src/tests.rs
+          @@ -238,10 +238,11 @@ fn a_proxy_saved_without_what_it_was_made_from_saves_unchanged() {
+           #[test]
+           fn a_file_stamp_keeps_every_time_apart_through_a_save() {
+               use std::time::{Duration, UNIX_EPOCH};
+          -    let ns = Duration::from_nanos(1);
+          +    // Windows SystemTime stores 100 ns ticks; retain nanosecond coverage elsewhere.
+          +    let step = Duration::from_nanos(if cfg!(windows) { 100 } else { 1 });
+               let far = UNIX_EPOCH + Duration::from_secs(19_000_000_000);
+               let before = UNIX_EPOCH - Duration::from_secs(1);
+          -    let times = [before - ns, before, UNIX_EPOCH - ns, UNIX_EPOCH, UNIX_EPOCH + ns, far, far + ns];
+          +    let times = [before - step, before, UNIX_EPOCH - step, UNIX_EPOCH, UNIX_EPOCH + step, far, far + step];
+               let stamps: Vec<FileStamp> = times.iter().map(|t| FileStamp::new(7, *t)).collect();
+               for (i, a) in stamps.iter().enumerate() {
+                   for b in &stamps[i + 1..] {
+          @@ -252,7 +253,8 @@ fn a_file_stamp_keeps_every_time_apart_through_a_save() {
+               }
+               let nanos = 0x17f0_c0de_1234_5678_u64;
+               let unsigned = format!(r#"{{"size":7,"modified":"{nanos:016x}"}}"#);
+          -    assert_eq!(serde_json::from_str::<FileStamp>(&unsigned).unwrap(), FileStamp::new(7, UNIX_EPOCH + Duration::from_nanos(nanos)));
+          +    // The serialized format stores nanoseconds even when the host clock is coarser.
+          +    assert_eq!(serde_json::from_str::<FileStamp>(&unsigned).unwrap(), FileStamp { size: 7, modified: i128::from(nanos) });
+           }
+           
+           #[test]
+          PATCH
+      - name: Check formatting and intended behavior
+        run: |
+          cargo fmt --check -p filmcraft-project
+          cargo test --locked -p filmcraft-project --lib a_file_stamp_keeps_every_time_apart_through_a_save
+      - name: Confirm the original Windows test fails at the timestamp comparison
+        run: |
+          git restore -- crates/project/src/tests.rs
+          if cargo test --locked -p filmcraft-project --lib a_file_stamp_keeps_every_time_apart_through_a_save > baseline.log 2>&1; then
+            cat baseline.log
+            exit 1
+          fi
+          cat baseline.log
+          grep -F 'two times read as one' baseline.log
+          grep -E 'a_file_stamp_keeps_every_time_apart_through_a_save.*FAILED' baseline.log
